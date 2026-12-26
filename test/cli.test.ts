@@ -221,6 +221,37 @@ describe("DXT CLI", () => {
       expect(fs.existsSync(packedFilePath)).toBe(true);
     });
 
+    it("should list bundle paths when packing from another directory", () => {
+      const deepDir = join(tempDir, "server", "lib", "deep");
+      const outputPath = join(__dirname, "test-listing.mcpb");
+      fs.mkdirSync(deepDir, { recursive: true });
+      fs.writeFileSync(join(deepDir, "a.js"), "// a");
+      fs.writeFileSync(join(deepDir, "b.js"), "// b");
+
+      try {
+        const output = execSync(
+          `node ${cliPath} pack ${tempDir} ${outputPath}`,
+          { cwd: __dirname, encoding: "utf-8" },
+        );
+        const listing = output
+          .split("Archive Contents\n")[1]
+          .split("\n\nArchive Details")[0]
+          .split("\n")
+          .map((line) => line.trim().replace(/^\S+ /, ""));
+
+        expect(listing).toEqual([
+          "file1.txt",
+          "manifest.json",
+          "server/index.js",
+          "subdir/file2.txt",
+          "server/lib/deep/ [and 2 more files]",
+        ]);
+      } finally {
+        fs.rmSync(join(tempDir, "server", "lib"), { recursive: true });
+        fs.rmSync(outputPath, { force: true });
+      }
+    });
+
     it("should unpack an extension", () => {
       execSync(`node ${cliPath} unpack ${packedFilePath} ${unpackedDir}`, {
         encoding: "utf-8",
