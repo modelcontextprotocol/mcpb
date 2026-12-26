@@ -425,7 +425,14 @@ export async function cleanMcpb(inputPath: string) {
   try {
     await fs.copyFile(inputPath, mcpbPath);
     console.log(" -- Unpacking MCPB...");
-    await unpackExtension({ mcpbPath, silent: true, outputDir: unpackPath });
+    const unpacked = await unpackExtension({
+      mcpbPath,
+      silent: true,
+      outputDir: unpackPath,
+    });
+    if (!unpacked) {
+      throw new Error("Could not unpack it, is it a valid ZIP archive?");
+    }
 
     const manifestPath = resolve(unpackPath, "manifest.json");
     const originalManifest = await fs.readFile(manifestPath, "utf-8");
@@ -486,11 +493,14 @@ export async function cleanMcpb(inputPath: string) {
 
     const before = await fs.stat(inputPath);
     const { packExtension } = await import("../cli/pack.js");
-    await packExtension({
+    const packed = await packExtension({
       extensionPath: unpackPath,
       outputPath: inputPath,
       silent: true,
     });
+    if (!packed) {
+      throw new Error("Could not repack the cleaned files");
+    }
 
     const after = await fs.stat(inputPath);
 
