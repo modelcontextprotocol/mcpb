@@ -1,6 +1,8 @@
-import { execSync } from "node:child_process";
+import { execSync, spawnSync } from "node:child_process";
 import fs from "node:fs";
 import { join } from "node:path";
+
+import { strToU8, zipSync } from "fflate";
 
 import { DEFAULT_MANIFEST_VERSION } from "../src/shared/constants";
 
@@ -511,6 +513,68 @@ describe("DXT CLI", () => {
           fs.unlinkSync(binPackedFilePath);
         }
       }
+    });
+  });
+
+  describe("clean", () => {
+    const bundlePath = join(__dirname, "test-clean.mcpb");
+    const manifest = {
+      manifest_version: DEFAULT_MANIFEST_VERSION,
+      name: "clean-test",
+      version: "1.0.0",
+      description: "Bundle for testing clean",
+      author: { name: "MCPB" },
+      server: {
+        type: "node",
+        entry_point: "server/index.js",
+        mcp_config: { command: "node" },
+      },
+    };
+    const clean = () =>
+      spawnSync("node", [cliPath, "clean", bundlePath], { encoding: "utf-8" });
+
+    afterEach(() => {
+      fs.rmSync(bundlePath, { force: true });
+    });
+
+    it("should clean a valid bundle", () => {
+      fs.writeFileSync(
+        bundlePath,
+        zipSync({
+          "manifest.json": strToU8(JSON.stringify(manifest)),
+          "server/index.js": strToU8("// fixture"),
+        }),
+      );
+
+      const result = clean();
+
+      expect(result.status).toBe(0);
+      expect(result.stdout).toContain("Clean Complete");
+    });
+
+    it("should fail when the bundle cannot be repacked", () => {
+      // The entry point is missing, so packing the cleaned bundle is refused
+      const bundle = Buffer.from(
+        zipSync({ "manifest.json": strToU8(JSON.stringify(manifest)) }),
+      );
+      fs.writeFileSync(bundlePath, bundle);
+
+      const result = clean();
+
+      expect(result.status).toBe(1);
+      expect(result.stdout).not.toContain("Clean Complete");
+      expect(result.stderr).toContain("ERROR: Failed to clean MCPB file");
+      expect(fs.readFileSync(bundlePath).equals(bundle)).toBe(true);
+    });
+
+    it("should fail when the file is not a ZIP archive", () => {
+      fs.writeFileSync(bundlePath, "not a zip");
+
+      const result = clean();
+
+      expect(result.status).toBe(1);
+      expect(result.stderr).toContain("ERROR: Failed to clean MCPB file");
+      expect(result.stderr).not.toContain("ENOENT");
     });
   });
 });

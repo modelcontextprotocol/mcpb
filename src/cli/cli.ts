@@ -94,7 +94,14 @@ program
     "Cleans an MCPB file, validates the manifest, and minimizes bundle size",
   )
   .action(async (mcpbFile: string) => {
-    await cleanMcpb(mcpbFile);
+    try {
+      await cleanMcpb(mcpbFile);
+    } catch (error) {
+      console.error(
+        `ERROR: Failed to clean MCPB file: ${error instanceof Error ? error.message : "Unknown error"}`,
+      );
+      process.exit(1);
+    }
   });
 
 // Pack command
