@@ -469,6 +469,54 @@ describe("MCPB Signing E2E Tests", () => {
     await testSignatureRemoval();
   });
 
+  it("should restore the original file when removing a signature", () => {
+    const testFile = path.join(TEST_DIR, "test-unsign-restore.mcpb");
+    fs.copyFileSync(TEST_MCPB, testFile);
+
+    signMcpbFile(testFile, SELF_SIGNED_CERT, SELF_SIGNED_KEY);
+    unsignMcpbFile(testFile);
+
+    expect(fs.readFileSync(testFile).equals(fs.readFileSync(TEST_MCPB))).toBe(
+      true,
+    );
+
+    fs.unlinkSync(testFile);
+  });
+
+  it("should keep an existing ZIP comment when removing a signature", () => {
+    const testFile = path.join(TEST_DIR, "test-unsign-comment.mcpb");
+    const comment = Buffer.from("built by CI");
+    const withComment = Buffer.concat([fs.readFileSync(TEST_MCPB), comment]);
+    withComment.writeUInt16LE(
+      comment.length,
+      withComment.length - comment.length - 2,
+    );
+    fs.writeFileSync(testFile, withComment);
+
+    signMcpbFile(testFile, SELF_SIGNED_CERT, SELF_SIGNED_KEY);
+    unsignMcpbFile(testFile);
+
+    expect(fs.readFileSync(testFile).equals(withComment)).toBe(true);
+
+    fs.unlinkSync(testFile);
+  });
+
+  it("should remove signatures that comment_length does not count", () => {
+    // Files signed before the comment_length update was added
+    const testFile = path.join(TEST_DIR, "test-unsign-legacy.mcpb");
+    const original = fs.readFileSync(TEST_MCPB);
+    fs.copyFileSync(TEST_MCPB, testFile);
+    signMcpbFile(testFile, SELF_SIGNED_CERT, SELF_SIGNED_KEY);
+    const signatureBlock = fs.readFileSync(testFile).subarray(original.length);
+    fs.writeFileSync(testFile, Buffer.concat([original, signatureBlock]));
+
+    unsignMcpbFile(testFile);
+
+    expect(fs.readFileSync(testFile).equals(original)).toBe(true);
+
+    fs.unlinkSync(testFile);
+  });
+
   it("should update EOCD comment_length after signing", async () => {
     const testFile = path.join(TEST_DIR, "test-eocd.mcpb");
     fs.copyFileSync(TEST_MCPB, testFile);
