@@ -432,5 +432,21 @@ export async function verifyCertificateChain(
 export function unsignMcpbFile(mcpbPath: string): void {
   const fileContent = readFileSync(mcpbPath);
   const { originalContent } = extractSignatureBlock(fileContent);
-  writeFileSync(mcpbPath, originalContent);
+
+  // Undo the EOCD comment_length update made when signing. Files signed before
+  // that update was added don't count the signature block, so leave those as is.
+  const unsignedContent = Buffer.from(originalContent);
+  const signatureBlockLength = fileContent.length - originalContent.length;
+  const eocdOffset = findEocdOffset(unsignedContent);
+  if (eocdOffset !== -1) {
+    const commentLength = unsignedContent.readUInt16LE(eocdOffset + 20);
+    if (commentLength >= signatureBlockLength) {
+      unsignedContent.writeUInt16LE(
+        commentLength - signatureBlockLength,
+        eocdOffset + 20,
+      );
+    }
+  }
+
+  writeFileSync(mcpbPath, unsignedContent);
 }
