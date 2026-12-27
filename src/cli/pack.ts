@@ -1,4 +1,4 @@
-import { confirm } from "@inquirer/prompts";
+import confirm from "@inquirer/confirm";
 import { createHash } from "crypto";
 import type { Zippable } from "fflate";
 import { zipSync } from "fflate";
