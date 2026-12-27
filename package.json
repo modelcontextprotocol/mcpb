@@ -84,7 +84,9 @@
     "typescript": "^5.6.3"
   },
   "dependencies": {
-    "@inquirer/prompts": "^6.0.1",
+    "@inquirer/confirm": "^4.0.1",
+    "@inquirer/input": "^3.0.1",
+    "@inquirer/select": "^3.0.1",
     "commander": "^13.1.0",
     "fflate": "^0.8.2",
     "galactus": "^1.0.0",
