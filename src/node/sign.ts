@@ -1,10 +1,9 @@
-import { execFile } from "child_process";
+import childProcess from "child_process";
 import { readFileSync, writeFileSync } from "fs";
 import { mkdtemp, rm, writeFile } from "fs/promises";
 import forge from "node-forge";
 import { tmpdir } from "os";
 import { join } from "path";
-import { promisify } from "util";
 import type { z } from "zod";
 
 import type { McpbSignatureInfoSchema } from "../shared/common.js";
@@ -13,7 +12,19 @@ import type { McpbSignatureInfoSchema } from "../shared/common.js";
 const SIGNATURE_HEADER = "MCPB_SIG_V1";
 const SIGNATURE_FOOTER = "MCPB_SIG_END";
 
-const execFileAsync = promisify(execFile);
+const execFileAsync = (
+  file: string,
+  args: readonly string[],
+): Promise<{ stdout: string; stderr: string }> =>
+  new Promise((resolve, reject) => {
+    childProcess.execFile(file, args, (error, stdout, stderr) => {
+      if (error) {
+        reject(Object.assign(error, { stdout, stderr }));
+      } else {
+        resolve({ stdout: String(stdout), stderr: String(stderr) });
+      }
+    });
+  });
 
 /**
  * Signs a MCPB file with the given certificate and private key using PKCS#7
@@ -398,18 +409,81 @@ export async function verifyCertificateChain(
 
       return stdout.includes("Valid");
     } else {
-      // Linux: Use openssl
+      // Linux: Use openssl (-purpose codesign on OpenSSL >= 3.2, with OpenSSL 3.0.x fallback)
+      let leafCertPath = certChainPath;
+      const untrustedArgs: string[] = [];
+      if (intermediates && intermediates.length > 0) {
+        leafCertPath = join(tempDir, "leaf.pem");
+        const intermediatesPath = join(tempDir, "intermediates.pem");
+        await writeFile(leafCertPath, certificate);
+        await writeFile(intermediatesPath, intermediates.join("\n"));
+        untrustedArgs.push("-untrusted", intermediatesPath);
+      }
+
       try {
         await execFileAsync("openssl", [
           "verify",
           "-purpose",
-          "codesigning",
+          "codesign",
           "-CApath",
           "/etc/ssl/certs",
-          certChainPath,
+          ...untrustedArgs,
+          leafCertPath,
         ]);
         return true;
       } catch (error) {
+        const stderr =
+          error && typeof error === "object" && "stderr" in error
+            ? String(error.stderr)
+            : error instanceof Error
+              ? error.message
+              : "";
+        if (!/invalid purpose|unsupported purpose/i.test(stderr)) {
+          return false;
+        }
+      }
+
+      try {
+        await execFileAsync("openssl", [
+          "verify",
+          "-CApath",
+          "/etc/ssl/certs",
+          ...untrustedArgs,
+          leafCertPath,
+        ]);
+        const { stdout: extOutput } = await execFileAsync("openssl", [
+          "x509",
+          "-in",
+          leafCertPath,
+          "-noout",
+          "-ext",
+          "keyUsage,extendedKeyUsage",
+        ]);
+        const ku = extOutput.match(
+          /X509v3 Key Usage:[ \t]*(?:critical)?[ \t]*\r?\n([^\r\n]+)/i,
+        )?.[1];
+        const eku = extOutput.match(
+          /X509v3 Extended Key Usage:[ \t]*(?:critical)?[ \t]*\r?\n([^\r\n]+)/i,
+        )?.[1];
+        if (!ku || !eku) return false;
+        const kuList = ku.split(",").map((t) => t.trim());
+        const ekuList = eku.split(",").map((t) => t.trim());
+        return (
+          kuList.some((u) => /^Digital Signature$/i.test(u)) &&
+          !kuList.some((u) => /^(Certificate Sign|CRL Sign)$/i.test(u)) &&
+          ekuList.some(
+            (u) => /^Code\s*Signing$/i.test(u) || u === "1.3.6.1.5.5.7.3.3",
+          ) &&
+          !ekuList.some(
+            (u) =>
+              /^(TLS Web Server Authentication|serverAuth|Any Extended Key Usage|anyExtendedKeyUsage)$/i.test(
+                u,
+              ) ||
+              u === "1.3.6.1.5.5.7.3.1" ||
+              u === "2.5.29.37.0",
+          )
+        );
+      } catch {
         return false;
       }
     }

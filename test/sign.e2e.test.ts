@@ -9,6 +9,7 @@
  * 5. Tests various failure scenarios
  */
 
+import childProcess from "child_process";
 import * as fs from "fs";
 import forge from "node-forge";
 import * as path from "path";
@@ -16,6 +17,7 @@ import * as path from "path";
 import {
   signMcpbFile,
   unsignMcpbFile,
+  verifyCertificateChain,
   verifyMcpbFile,
 } from "../src/node/sign.js";
 
@@ -514,4 +516,123 @@ describe("MCPB Signing E2E Tests", () => {
     // Clean up
     fs.unlinkSync(testFile);
   });
+
+  it("should verify Linux certificate chains with OpenSSL codesign and OpenSSL 3.0 EKU fallback (#307)", async () => {
+    const origPlatform = process.platform;
+    Object.defineProperty(process, "platform", {
+      value: "linux",
+      configurable: true,
+    });
+    const realExecFile = childProcess.execFile;
+    const caCert = forge.pki.certificateFromPem(
+      fs.readFileSync(CA_CERT, "utf-8"),
+    );
+    const caKey = forge.pki.privateKeyFromPem(fs.readFileSync(CA_KEY, "utf-8"));
+
+    const interKeys = forge.pki.rsa.generateKeyPair(2048);
+    const interCert = forge.pki.createCertificate();
+    interCert.publicKey = interKeys.publicKey;
+    interCert.serialNumber = "03";
+    interCert.validity = { ...caCert.validity };
+    interCert.setSubject([{ name: "commonName", value: "Test Inter CA" }]);
+    interCert.setIssuer(caCert.subject.attributes);
+    interCert.setExtensions([
+      { name: "basicConstraints", critical: true, cA: true },
+      { name: "keyUsage", critical: true, keyCertSign: true, cRLSign: true },
+    ]);
+    interCert.sign(caKey, forge.md.sha256.create());
+    const interBuf = Buffer.from(forge.pki.certificateToPem(interCert));
+
+    const leafPubKey = forge.pki.certificateFromPem(
+      fs.readFileSync(SIGNED_CERT, "utf-8"),
+    ).publicKey;
+    const issueLeaf = (
+      serial: string,
+      cn: string,
+      exts: Record<string, unknown>[],
+    ): Buffer => {
+      const leaf = forge.pki.createCertificate();
+      leaf.publicKey = leafPubKey;
+      leaf.serialNumber = serial;
+      leaf.validity = { ...caCert.validity };
+      leaf.setSubject([{ name: "commonName", value: cn }]);
+      leaf.setIssuer(interCert.subject.attributes);
+      leaf.setExtensions(structuredClone(exts));
+      leaf.sign(interKeys.privateKey, forge.md.sha256.create());
+      return Buffer.from(forge.pki.certificateToPem(leaf));
+    };
+
+    const bc = { name: "basicConstraints", cA: false };
+    const ku = { name: "keyUsage", critical: true, digitalSignature: true };
+    const kuCa = { ...ku, keyCertSign: true };
+    const cs = { name: "extKeyUsage", codeSigning: true };
+    const cases: Array<[Buffer, Buffer[] | undefined, boolean]> = [
+      [issueLeaf("04", "CS", [bc, ku, cs]), [interBuf], true],
+      [
+        issueLeaf("05", "TLS", [
+          bc,
+          ku,
+          { name: "extKeyUsage", serverAuth: true },
+        ]),
+        [interBuf],
+        false,
+      ],
+      [
+        issueLeaf("06", "Mixed", [bc, ku, { ...cs, serverAuth: true }]),
+        [interBuf],
+        false,
+      ],
+      [issueLeaf("07", "NoEKU", [bc, ku]), [interBuf], false],
+      [issueLeaf("08", "NoKU", [bc, cs]), [interBuf], false],
+      [issueLeaf("09", "CertSignKU", [bc, kuCa, cs]), [interBuf], false],
+      [fs.readFileSync(SELF_SIGNED_CERT), undefined, false],
+    ];
+
+    let simulateOpenSsl30 = false;
+    const seenPurposes: string[] = [];
+
+    jest.spyOn(childProcess, "execFile").mockImplementation(((
+      file: string,
+      args: readonly string[],
+      cb: (
+        err: childProcess.ExecFileException | null,
+        stdout: string,
+        stderr: string,
+      ) => void,
+    ) => {
+      const argv = [...args];
+      expect(file).toBe("openssl");
+      expect(argv).not.toContain("codesigning");
+      const purposeIdx = argv.indexOf("-purpose");
+      if (purposeIdx !== -1) {
+        seenPurposes.push(argv[purposeIdx + 1]);
+        if (simulateOpenSsl30) {
+          const msg = "verify: Invalid purpose codesign\n";
+          cb(Object.assign(new Error(msg), { stderr: msg }), "", msg);
+          return {} as childProcess.ChildProcess;
+        }
+      }
+      const caPathIdx = argv.indexOf("-CApath");
+      if (argv[0] === "verify" && caPathIdx !== -1) {
+        argv.splice(caPathIdx, 2, "-CAfile", CA_CERT);
+      }
+      return realExecFile(file, argv, cb);
+    }) as unknown as typeof childProcess.execFile);
+
+    try {
+      for (const fallback of [false, true]) {
+        simulateOpenSsl30 = fallback;
+        for (const [leaf, chain, expected] of cases) {
+          expect(await verifyCertificateChain(leaf, chain)).toBe(expected);
+        }
+      }
+      expect(seenPurposes).toContain("codesign");
+    } finally {
+      jest.restoreAllMocks();
+      Object.defineProperty(process, "platform", {
+        value: origPlatform,
+        configurable: true,
+      });
+    }
+  }, 30000);
 });
